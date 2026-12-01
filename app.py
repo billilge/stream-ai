@@ -139,6 +139,47 @@ NO_BREAK_CHARS = str.maketrans({
 })
 
 
+# 답변 속 "12월 5일(토", "2026-12-05(토" 같은 날짜+요일 표기. 요일 글자 하나까지만 잡는다(닫는 괄호는 안 봐도 된다).
+# 1~3번 묶음: "2026년 12월 5일" 형식의 연·월·일, 4번: 요일 / 5~7번: "2026-12-05" 형식(연도 생략 가능), 8번: 요일
+ANSWER_DATE = re.compile(
+    r"(?:(\d{4})년\s*)?(\d{1,2})월\s*(\d{1,2})일\s*\(([월화수목금토일])"
+    r"|(?:(\d{4})-)?(\d{1,2})-(\d{1,2})\(([월화수목금토일])"
+)
+# 조각 끝이 날짜의 앞부분일 수 있는 글자들. "12월 5", "2026-12-05(" 처럼 끝나면 다음 조각까지 기다린다.
+DATE_TAIL = re.compile(r"[\d년월일 \-(]+$")
+
+
+def fix_weekdays(text: str, today: date) -> str:
+    """답변 속 날짜의 요일이 틀렸으면 맞는 요일로 바꾼다. 예: "12월 5일(월)" → "12월 5일(토)"
+
+    참고 문서에는 맞는 요일이 붙어 있는데도 모델이 틀린 요일을 쓴다(#117, 직접 호출 15번 중 10번).
+    생각하는 과정에서 날짜를 "Dec 5"처럼 요일 없이 다루다가, 답을 쓸 때 요일을 짐작해 다시 붙이기 때문이다.
+    프롬프트로는 막을 수 없어 내보내기 직전에 코드가 고친다.
+
+    연도가 없으면 오늘과 가장 가까운 해로 본다(12월에 말하는 "1월 5일"은 다음 해, "9월 8일"은 올해).
+    2월 30일처럼 없는 날짜는 그대로 둔다.
+    """
+    def replace(match: re.Match) -> str:
+        if match.group(2):
+            year, month, day, written = match.group(1), match.group(2), match.group(3), match.group(4)
+        else:
+            year, month, day, written = match.group(5), match.group(6), match.group(7), match.group(8)
+        try:
+            if year:
+                found = date(int(year), int(month), int(day))
+            else:
+                candidates = [date(today.year + d, int(month), int(day)) for d in (-1, 0, 1)]
+                found = min(candidates, key=lambda c: abs(c - today))
+        except ValueError:
+            return match.group(0)
+        right = WEEKDAYS[found.weekday()]
+        if right == written:
+            return match.group(0)
+        return match.group(0)[:-1] + right
+
+    return ANSWER_DATE.sub(replace, text)
+
+
 class BubbleSplitter:
     """스트리밍 텍스트를 문단(빈 줄) 단위 말풍선으로 나눈다.
 
@@ -147,12 +188,15 @@ class BubbleSplitter:
     문단이 바뀌는 지점에 bubble 이벤트를 따로 보낸다. 프론트는 이 이벤트만 보고 말풍선을 나눈다.
     """
 
-    def __init__(self):
+    def __init__(self, today: date | None = None):
+        self.today = today       # 주면 내보내는 글의 요일을 바로잡는다(fix_weekdays). 없으면 그대로 내보낸다
         self.buf = ""            # 아직 내보내지 않은 텍스트
         self.has_text = False    # 지금까지 한 글자라도 내보냈는지
         self.need_bubble = False # 다음 글자를 내보내기 전에 말풍선을 나눠야 하는지
 
     def _emit(self, text: str) -> list[str]:
+        if self.today:
+            text = fix_weekdays(text, self.today)
         if self.need_bubble:
             # 새 문단의 앞쪽 줄바꿈은 버린다. 말풍선이 빈 줄로 시작하지 않게 한다.
             text = text.lstrip("\n")
@@ -177,6 +221,10 @@ class BubbleSplitter:
                 self.need_bubble = True
         # 끝의 줄바꿈은 다음 조각과 합쳐 빈 줄이 될 수 있어 붙잡아 둔다.
         keep = len(self.buf) - len(self.buf.rstrip("\n"))
+        if self.today and keep == 0:
+            # "12월 5" 처럼 날짜 중간에서 끊겼으면 요일까지 올 때까지 붙잡아 둔다. 반쯤 내보내면 요일을 못 고친다
+            tail = DATE_TAIL.search(self.buf)
+            keep = len(tail.group(0)) if tail else 0
         if keep < len(self.buf):
             events += self._emit(self.buf[: len(self.buf) - keep])
             self.buf = self.buf[len(self.buf) - keep :]
@@ -346,7 +394,8 @@ async def relay(req: Request, messages: list[Msg], user_token: str | None):
             history=[m.model_dump() for m in messages],
             functions=TOOLS,
         )
-        splitter = BubbleSplitter()
+        # 요일 바로잡기에 쓸 오늘 날짜. 시스템 지시문과 같은 한국 시간 기준이다
+        splitter = BubbleSplitter(today=datetime.now(ZoneInfo("Asia/Seoul")).date())
         async for text in stream:
             if await req.is_disconnected():
                 # 학생이 창을 닫았다. 게이트웨이 연결도 바로 닫아 남은 답변 생성 비용을 아낀다
