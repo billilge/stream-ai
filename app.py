@@ -223,6 +223,11 @@ WEEKDAYS = "월화수목금토일"
 DATE_IN_TEXT = re.compile(
     r"((?:(\d{4})년\s*)?(\d{1,2})월\s*(\d{1,2})일)(?:\s*\(([월화수목금토일])\)|(?!\s*\())"
 )
+# "11월 20일(금, 지난 날짜) 00:00 ~ 12월 5일(토)"처럼 시작만 지나고 끝은 안 지난 기간을 찾는다.
+# 끝 날짜 괄호에 "지난 날짜"가 없을 때만 걸린다(요일 한 글자만 있는 괄호).
+RANGE_STILL_OPEN = re.compile(
+    r"(일\([월화수목금토일]), 지난 날짜(\)[^~\n]{0,12}~\s*(?:\d{4}년\s*)?(?:\d{1,2}월\s*)?\d{1,2}일\([월화수목금토일]\))"
+)
 
 
 def add_weekdays(text: str, posted: str | None, today: date | None = None) -> str:
@@ -268,7 +273,9 @@ def add_weekdays(text: str, posted: str | None, today: date | None = None) -> st
             return f"{date_text}({written}{past})" if past else match.group(0)
         return f"{date_text}({WEEKDAYS[found.weekday()]}{past})"
 
-    return DATE_IN_TEXT.sub(replace, text)
+    # 기간의 끝이 아직 안 지났으면 진행 중이다. 시작일에만 "지난 날짜"가 붙어 있으면 모델이
+    # "신청이 끝났다"고 오해하므로 시작일 표시를 뗀다. 예: 오늘 12/1에 "11월 20일 ~ 12월 5일" 신청 기간
+    return RANGE_STILL_OPEN.sub(r"\1\2", DATE_IN_TEXT.sub(replace, text))
 
 
 # sync.py가 행사 본문에 적는 줄. 예: "신청 기간: 2026-11-01(일) 10:00 ~ 2026-11-20(금) 23:59"
