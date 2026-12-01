@@ -218,8 +218,11 @@ def build_context(docs: list[dict], today: date) -> str:
 
 
 WEEKDAYS = "월화수목금토일"
-# "9월 30일", "2026년 9월 30일"을 찾는다. 바로 뒤에 "(화)"처럼 괄호가 이미 있으면 건드리지 않는다.
-DATE_IN_TEXT = re.compile(r"(?:(\d{4})년\s*)?(\d{1,2})월\s*(\d{1,2})일(?!\s*\()")
+# "9월 30일", "2026년 9월 30일"을 찾는다. 뒤에 "(화)"처럼 요일 괄호가 이미 있으면 그 요일도 함께 잡는다(4번째 묶음).
+# "(무박 2일)"처럼 요일이 아닌 괄호가 바로 뒤에 오면 건드리지 않는다.
+DATE_IN_TEXT = re.compile(
+    r"((?:(\d{4})년\s*)?(\d{1,2})월\s*(\d{1,2})일)(?:\s*\(([월화수목금토일])\)|(?!\s*\())"
+)
 
 
 def add_weekdays(text: str, posted: str | None, today: date | None = None) -> str:
@@ -235,6 +238,10 @@ def add_weekdays(text: str, posted: str | None, today: date | None = None) -> st
     `today`를 넘기면 오늘보다 앞선 날짜에 "지난 날짜"도 함께 적는다. 예: "9월 8일" → "9월 8일(월, 지난 날짜)"
     "최근 공지 뭐 있어"에 9월 사물함 신청·10월 간식행사 공지를 지금 일정처럼 소개했다.
     행사의 기간 줄(mark_past_periods)과 같은 이유로, 공지 본문 날짜도 코드가 지났는지 미리 판단해 준다.
+
+    학생회가 "9월 8일(월)"처럼 요일을 직접 적은 날짜는 그 요일을 그대로 두고 표시만 더한다.
+    예: "9월 8일(월)" → "9월 8일(월, 지난 날짜)". 학생회가 쓴 글을 코드가 고쳐 쓰지 않으려는 것이다.
+    dev 공지가 전부 이 형식이라 처음 고친 뒤에도 표시가 붙지 않았다(#111).
     """
     try:
         posted_date = date.fromisoformat((posted or "")[:10])
@@ -242,7 +249,8 @@ def add_weekdays(text: str, posted: str | None, today: date | None = None) -> st
         posted_date = None
 
     def replace(match: re.Match) -> str:
-        year_text, month, day = match.group(1), int(match.group(2)), int(match.group(3))
+        date_text, year_text, written = match.group(1), match.group(2), match.group(5)
+        month, day = int(match.group(3)), int(match.group(4))
         try:
             if year_text:
                 found = date(int(year_text), month, day)
@@ -255,7 +263,10 @@ def add_weekdays(text: str, posted: str | None, today: date | None = None) -> st
         except ValueError:
             return match.group(0)
         past = ", 지난 날짜" if today and found < today else ""
-        return f"{match.group(0)}({WEEKDAYS[found.weekday()]}{past})"
+        if written:
+            # 요일이 이미 적혀 있으면 그 요일은 그대로 두고 지난 날짜 표시만 더한다
+            return f"{date_text}({written}{past})" if past else match.group(0)
+        return f"{date_text}({WEEKDAYS[found.weekday()]}{past})"
 
     return DATE_IN_TEXT.sub(replace, text)
 
